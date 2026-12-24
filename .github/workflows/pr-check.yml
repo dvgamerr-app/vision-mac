@@ -43,6 +43,8 @@ jobs:
           bun-version: 1.4.4
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
+      - name: Type check
+        run: bun run typecheck
       - name: Run tests
         run: bun run test --reporter=junit --reporter-outfile=unit-results.xml
       - name: build:native
@@ -60,6 +62,39 @@ jobs:
           list-tests: failed
           fail-on-error: true
           fail-on-empty: true
+  server:
+    name: Queue and API Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: vision
+          POSTGRES_PASSWORD: vision
+          POSTGRES_DB: vision
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vision -d vision"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Run tests against Postgres
+        run: bun run test
+        env:
+          TEST_DATABASE_URL: postgres://vision:vision@127.0.0.1:5432/vision
   quality:
     name: Quality
     permissions:
@@ -77,6 +112,7 @@ jobs:
     if: ${{ always() }}
     needs:
       - ci
+      - server
       - quality
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -84,9 +120,11 @@ jobs:
       - name: Require build and quality checks
         env:
           BUILD: ${{ needs.ci.result }}
+          SERVER: ${{ needs.server.result }}
           QUALITY: ${{ needs.quality.result }}
         run: |-
           test "$BUILD" = success
+          test "$SERVER" = success
           test "$QUALITY" = success
   report:
     name: PR Report

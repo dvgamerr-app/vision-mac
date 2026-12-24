@@ -28,14 +28,15 @@ Notes:
 | `TRACEWAY_URL` | `http://10.203.1.91:8082` | Traceway on the LAN; telemetry is off unless this and the token are both set |
 | `TRACEWAY_TOKEN` | project ingest token | a token without the `tws_` prefix; a `tws_` token is an org setup token and is rejected |
 | `PORT` | 8090 | set in the LaunchAgent plist, not in `.env` |
+| `API_TOKEN` | any secret string | optional; when set, callers must send `Authorization: Bearer`, so give it to every caller first |
 | optional | `WORKERS`, `NATIVE_TIMEOUT_MS`, `FILE_TTL_HOURS`, `RETENTION_HOURS`, `STUCK_MINUTES`, `AUTO_MIGRATE`, `OTEL_SERVICE_NAME` | defaults in `src/` |
 
 - **Never read or print `.env`** on either machine. To check it, run a script with `bun --env-file ./.env check.js` that prints only `set` or `unset`.
 - To add a value, append it over ssh without echoing it, for example `bun --env-file ./.env print-lines.js | ssh mac-m4 'cat >> ~/Github/vision-mac/.env'`. Then run `updater.sh` (or `launchctl kickstart -k gui/$(id -u)/app.dvgamerr.vision-mac`) so the service picks it up.
-- This repo has no GitHub Actions, so Traceway needs no repo variable or secret. Its values live only in the Mac's `.env`.
+- GitHub Actions only runs the checks in `pr-check.yml` (on pull requests or by hand, not on a push to `main`), so Traceway needs no repo variable or secret. Its values live only in the Mac's `.env`.
 
 ### Local testing (Windows)
 
 - The local `.env` `DATABASE_URL` points at the **live** database, and the running Mac holds its advisory lock, so a local start against it exits. Test against the compose Postgres instead, with `DATABASE_URL=postgres://vision:vision@127.0.0.1:5432/vision` set in front of the command.
-- Docker runs inside WSL (`dockerman-backend`), and its TCP bridge on Windows can be down. In that case start Postgres with `cat compose.yaml | wsl.exe -d dockerman-backend -- docker compose -p vision-mac -f - up -d --wait` (and `down` afterwards).
+- Run the queue and API tests with `TEST_DATABASE_URL=postgres://vision:vision@127.0.0.1:5432/vision bun test` after `bun run db:up`.
 - Off macOS every processing job ends `failed`. Routes, the queue, migrations and Traceway spans still work.
