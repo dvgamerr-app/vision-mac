@@ -463,10 +463,16 @@ const SUMMARY: Record<string, [string, string]> = {
     "Detect",
     "Detect faces — boxes, landmarks (relative to the face box), pose angles, capture quality",
   ],
-  human: ["Detect", "Detect people (`upperBodyOnly=true` for upper body)"],
+  human: [
+    "Detect",
+    "Detect people (`upperBodyOnly=true` for upper body, `minConfidence` default 0; macOS 27+ scores many real people at 0.1-0.5)",
+  ],
   body: ["Detect", "Body pose joints"],
   hand: ["Detect", "Hand pose joints (`maxHands`, default 2)"],
-  animal: ["Detect", "Detect cats and dogs only"],
+  animal: [
+    "Detect",
+    "Detect cats and dogs only; macOS 27+ adds separate `CatHead` / `DogHead` boxes",
+  ],
   contours: ["Detect", "Contours (`max`, `contrast`)"],
   horizon: ["Detect", "Horizon angle"],
   rectangles: ["Detect", "Detect rectangles"],

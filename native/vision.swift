@@ -138,6 +138,19 @@ public func vision_barcode(_ bytes: UnsafePointer<UInt8>?, _ len: Int) -> Unsafe
     return timed(start, ["barcodes": codes])
 } }
 
+/// Runs one of Vision's async Swift requests to the end: the C exports are synchronous.
+private func waitFor(_ body: @escaping () async throws -> [String: Any]) throws -> [String: Any] {
+    let sem = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var out: Result<[String: Any], Error> = .failure(NSError(domain: "vision", code: 0))
+    nonisolated(unsafe) let work = body
+    Task.detached {
+        do { out = .success(try await work()) } catch { out = .failure(error) }
+        sem.signal()
+    }
+    sem.wait()
+    return try out.get()
+}
+
 @available(macOS 26.0, *)
 private func recognizeDocument(_ image: CGImage, _ opts: [String: Any]) async throws -> [String: Any] {
     var req = RecognizeDocumentsRequest()
@@ -173,18 +186,8 @@ public func vision_document(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJS
     guard #available(macOS 26.0, *) else { return fail("RecognizeDocumentsRequest needs macOS 26+") }
     let opts = parseOpts(optsJSON)
     let start = Date()
-    let sem = DispatchSemaphore(value: 0)
-    nonisolated(unsafe) var out: Result<[String: Any], Error> = .failure(NSError(domain: "vision", code: 0))
-    nonisolated(unsafe) let o = opts
-    Task.detached {
-        do { out = .success(try await recognizeDocument(image, o)) } catch { out = .failure(error) }
-        sem.signal()
-    }
-    sem.wait()
-    switch out {
-    case .success(let r): return timed(start, r)
-    case .failure(let e): return fail("vision: \(e.localizedDescription)")
-    }
+    do { return timed(start, try waitFor { try await recognizeDocument(image, opts) }) }
+    catch { return fail("vision: \(error.localizedDescription)") }
 } }
 
 @_cdecl("vision_version")
@@ -223,44 +226,69 @@ private func poseJSON<K: Hashable & RawRepresentable>(_ pts: [K: VNRecognizedPoi
     return out
 }
 
+// Faces, people and animals use Vision's Swift requests: the newer models (macOS 27) are not offered through the VN classes.
+// A request without an explicit revision uses the newest model of the running macOS.
+
+/// The new models fail to load ("ANSTErrorDomain error 5") while macOS's compiled-model cache is damaged, which happens when
+/// several processes compile them at the same moment. The previous model does not depend on that cache.
+private func perform<R: ImageProcessingRequest>(_ request: R, orElse previous: R, on image: CGImage) async throws -> R.Result {
+    do { return try await request.perform(on: image) } catch {
+        fputs("\(R.self): newest model failed, using the previous one: \(error)\n", stderr)
+        return try await previous.perform(on: image)
+    }
+}
+
+private func detectFaces(_ image: CGImage) async throws -> [String: Any] {
+    let boxes = try await perform(DetectFaceRectanglesRequest(), orElse: DetectFaceRectanglesRequest(.revision3), on: image)
+    if boxes.isEmpty { return ["faces": []] }
+    // box model 4 reports roll with the opposite sign; the API keeps + = counter-clockwise
+    var rollSign = 1.0
+    if case .detectFaceRectanglesRequest(let revision)? = boxes[0].originatingRequestDescriptor, revision > .revision3 { rollSign = -1 }
+    // landmark model 4 returns one meaningless point for many small faces (macOS 27.3.1), so landmarks stay on 3
+    var marks = DetectFaceLandmarksRequest(.revision3); marks.inputFaceObservations = boxes
+    let found = try await marks.perform(on: image)
+    // score the same faces (not a second, independently ordered detection), then pair them by box
+    var quality = DetectFaceCaptureQualityRequest(); quality.inputFaceObservations = found
+    let scored = try await quality.perform(on: image)
+    let gap = { (a: CGRect, b: CGRect) in abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height) }
+    let confidence = Dictionary(uniqueKeysWithValues: boxes.map { ($0.uuid, $0.confidence) }) // the landmarks request resets it to 1
+    let radians = { (a: Measurement<UnitAngle>) in a.converted(to: .radians).value }
+    return ["faces": found.map { f -> [String: Any] in
+        let rect = f.boundingBox.cgRect
+        var d: [String: Any] = ["box": box(rect), "confidence": confidence[f.uuid] ?? f.confidence, "roll": rollSign * radians(f.roll), "yaw": radians(f.yaw), "pitch": radians(f.pitch)]
+        let match = scored.first { $0.uuid == f.uuid } ?? scored.min { gap($0.boundingBox.cgRect, rect) < gap($1.boundingBox.cgRect, rect) }
+        if let cq = match?.captureQuality { d["captureQuality"] = cq.score }
+        if let l = f.landmarks { // points are relative to the face box
+            let all = ["leftEye": l.leftEye, "rightEye": l.rightEye, "leftEyebrow": l.leftEyebrow, "rightEyebrow": l.rightEyebrow,
+                "nose": l.nose, "noseCrest": l.noseCrest, "outerLips": l.outerLips, "innerLips": l.innerLips,
+                "faceContour": l.faceContour, "leftPupil": l.leftPupil, "rightPupil": l.rightPupil]
+            d["landmarks"] = all.mapValues { $0.points.map { pt($0.cgPoint) } }
+        }
+        return d
+    }]
+}
+
+private func detectHumans(_ image: CGImage, upperBodyOnly: Bool, _ minConf: Float) async throws -> [String: Any] {
+    var r = DetectHumanRectanglesRequest(), previous = DetectHumanRectanglesRequest(.revision2)
+    r.upperBodyOnly = upperBodyOnly; previous.upperBodyOnly = upperBodyOnly
+    let found = try await perform(r, orElse: previous, on: image).filter { $0.confidence >= minConf }
+    return ["humans": found.map { ["box": box($0.boundingBox.cgRect), "confidence": $0.confidence] as [String: Any] }]
+}
+
+private func detectAnimals(_ image: CGImage) async throws -> [String: Any] {
+    ["animals": try await perform(RecognizeAnimalsRequest(), orElse: RecognizeAnimalsRequest(.revision2), on: image).map { o -> [String: Any] in
+        ["box": box(o.boundingBox.cgRect), "labels": o.labels.map { ["label": $0.identifier, "confidence": $0.confidence] as [String: Any] }]
+    }]
+}
+
 private func run(_ op: String, _ image: CGImage, _ opts: [String: Any]) throws -> [String: Any] {
     let handler = VNImageRequestHandler(cgImage: image, options: [:])
     let minConf = Float((opts["minConfidence"] as? Double) ?? 0.1)
 
     switch op {
-    case "face":
-        let lm = VNDetectFaceLandmarksRequest()
-        try handler.perform([lm])
-        let found = lm.results ?? []
-        // score the faces landmarks found (not a second, independently ordered detection), then pair them by box
-        var scored: [VNFaceObservation] = []
-        if !found.isEmpty {
-            let q = VNDetectFaceCaptureQualityRequest(); q.inputFaceObservations = found
-            try handler.perform([q])
-            scored = q.results ?? []
-        }
-        let gap = { (a: CGRect, b: CGRect) in abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height) }
-        let faces: [[String: Any]] = found.map { f in
-            var d: [String: Any] = ["box": box(f.boundingBox), "confidence": f.confidence]
-            if let r = f.roll { d["roll"] = r }; if let y = f.yaw { d["yaw"] = y }; if let p = f.pitch { d["pitch"] = p }
-            let match = scored.first { $0.uuid == f.uuid } ?? scored.min { gap($0.boundingBox, f.boundingBox) < gap($1.boundingBox, f.boundingBox) }
-            if let cq = match?.faceCaptureQuality { d["captureQuality"] = cq }
-            if let l = f.landmarks { // points are relative to the face box
-                var regions: [String: Any] = [:]
-                let all: [(String, VNFaceLandmarkRegion2D?)] = [("leftEye", l.leftEye), ("rightEye", l.rightEye), ("leftEyebrow", l.leftEyebrow),
-                    ("rightEyebrow", l.rightEyebrow), ("nose", l.nose), ("noseCrest", l.noseCrest), ("outerLips", l.outerLips),
-                    ("innerLips", l.innerLips), ("faceContour", l.faceContour), ("leftPupil", l.leftPupil), ("rightPupil", l.rightPupil)]
-                for (n, r) in all { if let r { regions[n] = r.normalizedPoints.map(pt) } }
-                d["landmarks"] = regions
-            }
-            return d
-        }
-        return ["faces": faces]
-
-    case "human":
-        let r = VNDetectHumanRectanglesRequest(); r.upperBodyOnly = (opts["upperBodyOnly"] as? Bool) ?? false
-        try handler.perform([r])
-        return ["humans": (r.results ?? []).map { ["box": box($0.boundingBox), "confidence": $0.confidence] }]
+    case "face": return try waitFor { try await detectFaces(image) }
+    case "human": return try waitFor { try await detectHumans(image, upperBodyOnly: (opts["upperBodyOnly"] as? Bool) ?? false, Float((opts["minConfidence"] as? Double) ?? 0)) }
+    case "animal": return try waitFor { try await detectAnimals(image) }
 
     case "body":
         let r = VNDetectHumanBodyPoseRequest(); try handler.perform([r])
@@ -270,12 +298,6 @@ private func run(_ op: String, _ image: CGImage, _ opts: [String: Any]) throws -
         let r = VNDetectHumanHandPoseRequest(); r.maximumHandCount = max(1, (opts["maxHands"] as? Int) ?? 2)
         try handler.perform([r])
         return ["hands": try (r.results ?? []).map { ["chirality": String(describing: $0.chirality), "joints": poseJSON(try $0.recognizedPoints(.all), minConf), "confidence": $0.confidence] }]
-
-    case "animal":
-        let r = VNRecognizeAnimalsRequest(); try handler.perform([r])
-        return ["animals": (r.results ?? []).map { o in
-            ["box": box(o.boundingBox), "labels": o.labels.map { ["label": $0.identifier, "confidence": $0.confidence] }]
-        }]
 
     case "classify":
         let r = VNClassifyImageRequest(); try handler.perform([r])
