@@ -13,10 +13,12 @@ const auth = { authorization: "Bearer test-token" };
 
 describe.skipIf(!url)("server", () => {
   let db: pg.Pool, server: Bun.Subprocess, dir: string;
+  const api = (path: string, init: RequestInit) =>
+    fetch(`http://127.0.0.1:${PORT}${path}`, init);
   const get = (path: string, headers: Record<string, string> = auth) =>
-    fetch(`http://127.0.0.1:${PORT}${path}`, { headers });
+    api(path, { headers });
   const tts = (body: object) =>
-    fetch(`http://127.0.0.1:${PORT}/tts`, {
+    api("/tts", {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -136,7 +138,7 @@ describe.skipIf(!url)("server", () => {
     const send = (path: string, name: string, type: string) => {
       const body = new FormData();
       body.set("file", new File([new Uint8Array([1])], name, { type }));
-      return fetch(`http://127.0.0.1:${PORT}${path}`, {
+      return api(path, {
         method: "POST",
         headers: auth,
         body,

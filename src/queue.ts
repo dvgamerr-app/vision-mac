@@ -55,7 +55,7 @@ let ticking: Promise<unknown> = Promise.resolve();
 const tick = (label: string, fn: () => Promise<unknown>) =>
   (ticking = ticking
     .then(fn)
-    .catch((e) => console.error(`${label}:`, (e as Error).message)));
+    .catch((e) => console.error(label, (e as Error).message)));
 
 /** `trace` is the queuing request's traceparent (see telemetry.ts), so the job's spans continue that trace */
 export async function enqueue(
