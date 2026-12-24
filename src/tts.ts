@@ -4,7 +4,7 @@ import { call } from "./native";
 import { nativeAvailable, nativeError, TTS_BIN } from "./platform";
 
 // TTS is AVSpeechSynthesizer.write → AVAudioFile in native/tts.swift, run as a child process per job: the synthesizer delivers
-// its buffers on the main thread, so it needs a main run loop that neither Bun's main thread nor its Workers have.
+// its buffers on the main thread, so it needs a main run loop that Bun does not have.
 export type Voice = { identifier: string; name: string; language: string; quality: string; gender: string; personal: boolean; novelty: boolean };
 export type TtsOpts = {
   text: string; ssml?: boolean; voice?: string; language?: string;
@@ -12,20 +12,22 @@ export type TtsOpts = {
 };
 
 let cache: Voice[] | null = null;
-export async function voices(): Promise<Voice[]> {
-  if (cache) return cache;
+export async function voices(refresh = false): Promise<Voice[]> {
+  if (cache && !refresh) return cache;
   const res = await call("voices");
   if (!res.ok) throw new Error(res.error);
-  return (cache = res.result.voices);
+  return (cache = res.result.voices as Voice[]);
 }
 
 /** null when the requested voice or language has no match on this Mac (so the route can answer 422). */
 export async function checkVoice(o: { voice?: string; language?: string }): Promise<string | null> {
   if (!nativeAvailable) return null; // cannot validate here; the job itself fails with the reason
-  const all = await voices();
-  if (o.voice && !all.some((v) => v.identifier === o.voice || v.name.toLowerCase() === o.voice!.toLowerCase())) return `unknown voice: ${o.voice}`;
-  if (!o.voice && o.language && !all.some((v) => v.language.replace("_", "-") === o.language)) return `no voice for language: ${o.language}`;
-  return null;
+  const miss = (all: Voice[]) => {
+    if (o.voice && !all.some((v) => v.identifier === o.voice || v.name.toLowerCase() === o.voice!.toLowerCase())) return `unknown voice: ${o.voice}`;
+    if (!o.voice && o.language && !all.some((v) => v.language.replace("_", "-") === o.language)) return `no voice for language: ${o.language}`;
+    return null;
+  };
+  return miss(await voices()) && miss(await voices(true)); // it may have been installed since the list was cached
 }
 
 export async function synthesize(dir: string, o: TtsOpts) {
@@ -46,6 +48,7 @@ export async function synthesize(dir: string, o: TtsOpts) {
     if (!res.ok) throw new Error(res.error);
     return {
       bytes: new Uint8Array(await readFile(out)), name: `speech.${ext}`, mime: ext === "m4a" ? "audio/mp4" : "audio/wav",
+      durationMs: res.durationMs as number,
       info: res.result as { durationSec: number; sampleRate: number; voice: Voice | null; markers?: unknown[] },
     };
   } finally { await rm(dir, { recursive: true, force: true }); }

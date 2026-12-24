@@ -10,7 +10,8 @@
     "db:down": "docker compose down",
     "dev": "bun run build:native && bun --watch src/index.ts",
     "start": "bun src/index.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "typecheck": "tsc"
   },
   "dependencies": {
     "@elysiajs/openapi": "^1.4.16",
@@ -30,6 +31,8 @@
     "pgque": "^0.2.2"
   },
   "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/pg": "^8.23.1",
     "typescript": "^5.9.3"
   }
 }

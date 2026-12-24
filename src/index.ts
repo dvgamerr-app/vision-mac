@@ -5,6 +5,7 @@ import { checkVoice, voices } from "./tts";
 import { enqueue, findFile, getJob, listFiles, listJobs, MAX_LIST } from "./queue";
 import { requestTelemetry, requestTrace } from "./telemetry";
 import { openapi } from "@elysiajs/openapi";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json";
 
@@ -37,7 +38,17 @@ const imageBody = t.Object({ file: t.File({ type: "image/*" }) });
 
 const SCALAR_JS = fileURLToPath(new URL("../node_modules/@scalar/api-reference/dist/browser/standalone.js", import.meta.url));
 
+// optional: without API_TOKEN every caller on the network can read every job. /health and /docs stay open.
+const sha256 = (s: string) => createHash("sha256").update(s).digest(); // equal lengths for timingSafeEqual
+const wantAuth = process.env.API_TOKEN?.trim() ? sha256(`Bearer ${process.env.API_TOKEN.trim()}`) : null;
+if (!wantAuth) console.warn("API_TOKEN is not set: the API is open to everyone who can reach this port");
+const isPublic = (path: string) => path === "/health" || path === "/docs" || path.startsWith("/docs/");
+
 const app = new Elysia()
+  .onRequest(({ request, status }) => { // before the body is read
+    if (!wantAuth || isPublic(new URL(request.url).pathname)) return;
+    if (!timingSafeEqual(sha256(request.headers.get("authorization") ?? ""), wantAuth)) return status(401, { ok: false, error: "missing or wrong API token" });
+  })
   .use(requestTelemetry)
   .use(openapi({
     path: "/docs",
@@ -50,6 +61,7 @@ const app = new Elysia()
         version: pkg.version,
         description: "macOS Vision framework over HTTP. Every processing route is **async**: it answers `202` with a job id; fetch the result from `GET /jobs/{id}` (`?wait=<ms>` long-polls up to 30 s). Bounding boxes are normalized 0–1 with the origin at the bottom-left.",
       },
+      ...(wantAuth && { components: { securitySchemes: { token: { type: "http" as const, scheme: "bearer" } } }, security: [{ token: [] }] }),
       tags: [
         { name: "System" }, { name: "Jobs" }, { name: "OCR" }, { name: "Detect" }, { name: "Image" }, { name: "TTS" },
       ],
@@ -62,6 +74,7 @@ const app = new Elysia()
       hideDownloadButton: true,
       hideModels: true,
       showDeveloperTools: "never",
+      // @ts-expect-error newer Scalar option that @elysiajs/openapi's types do not know yet
       agent: { disabled: true },
       mcp: { disabled: true },
       telemetry: false,
@@ -98,7 +111,7 @@ const app = new Elysia()
   .post("/detect/barcode", async ({ body, status, request }) => status(202, await submit(request, "barcode", [body.file])), { body: imageBody, response: accepted, ...d("Detect", "Read barcodes and QR codes") })
   .post("/image/similarity", async ({ body, status, request }) => status(202, await submit(request, "similarity", [body.a, body.b])),
     { body: t.Object({ a: t.File({ type: "image/*" }), b: t.File({ type: "image/*" }) }), response: accepted, ...d("Image", "Compare two images", "Feature-print distance: 0 means identical, larger means less similar.") })
-  .get("/voices", async ({ status }) => nativeAvailable ? voices() : status(501, { ok: false, error: nativeError }), d("System", "List TTS voices", "Voices installed on this Mac. Pass `name` (or its short form, e.g. `Kanya`) as `voice` to POST /tts."))
+  .get("/voices", async ({ status }) => nativeAvailable ? voices(true) : status(501, { ok: false, error: nativeError }), d("System", "List TTS voices", "Voices installed on this Mac. Pass `name` (or its short form, e.g. `Kanya`) as `voice` to POST /tts."))
   .post("/tts", async ({ body, status, request }) => {
     const bad = await checkVoice(body);
     if (bad) return status(422, { ok: false, error: bad });
@@ -122,7 +135,7 @@ const app = new Elysia()
   .get("/jobs", ({ query }) => {
     const limit = count(query.limit);
     return listJobs(query.status, limit ? Math.min(limit, MAX_LIST) : 50); // missing, 0 or invalid → default
-  }, { query: t.Object({ status: t.Optional(t.String()), limit: t.Optional(t.String()) }), ...d("Jobs", "List jobs", `Newest first. \`status\` is one of queued, running, done, failed. \`limit\` defaults to 50, max ${MAX_LIST}.`) })
+  }, { query: t.Object({ status: t.Optional(t.String()), limit: t.Optional(t.String()) }), ...d("Jobs", "List jobs", `Newest first, without \`result\` (get it from \`GET /jobs/{id}\`). \`status\` is one of queued, running, done, failed. \`limit\` defaults to 50, max ${MAX_LIST}.`) })
   .get("/jobs/:id", async ({ params, query, status }) => {
     const wait = real(query.wait) ?? 0;
     const job = await getJob(params.id, wait > 0 ? Math.min(wait, 30_000) : 0); // NaN/negative → no wait
@@ -184,6 +197,7 @@ for (const [path, op] of Object.entries(RUN)) {
   });
 }
 
-app.listen({ hostname: "0.0.0.0", port: Number(process.env.PORT ?? 8090) });
+// idleTimeout (s) must outlast the 30 s long-poll of GET /jobs/:id; Elysia's default is exactly 30
+app.listen({ hostname: "0.0.0.0", port: Number(process.env.PORT ?? 8090), idleTimeout: 40 });
 
 console.log(`vision-mac listening on :${app.server?.port}`);

@@ -85,12 +85,12 @@ export const requestTelemetry = new Elysia({ name: "traceway-request-telemetry" 
     span.end();
   });
 
-/** Background work as a CONSUMER span (the name is Traceway's Task grouping key), child of `parent` when given. */
-export async function runTask<T>(name: string, parent: string | null, work: (span: Span) => Promise<T>, attributes: Record<string, string> = {}) {
+/** Background work as a CONSUMER span (the name is Traceway's Task grouping key), child of `parent` when given. An `ok: false` result marks it failed. */
+export async function runTask<R extends AiResult>(name: string, parent: string | null, work: (span: Span) => Promise<R>, attributes: Record<string, string> = {}) {
   const span = tracer.startSpan(name, { kind: SpanKind.CONSUMER, attributes }, extractTraceContext(parent) ?? ROOT_CONTEXT);
   try {
     const r = await work(span);
-    span.setStatus({ code: SpanStatusCode.OK });
+    span.setStatus(r.ok ? { code: SpanStatusCode.OK } : { code: SpanStatusCode.ERROR, message: r.error });
     return r;
   } catch (e) {
     span.recordException(e as Error);
@@ -121,14 +121,17 @@ export function imageTokens(width: number, height: number) {
   return 85 + 170 * Math.ceil((width * s) / 512) * Math.ceil((height * s) / 512);
 }
 const PDF_PAGE = [612, 792]; // a PDF's page sizes are not known before rendering: count each processed page as US Letter at the render scale
-const textTokens = (v: unknown) => { try { return v === undefined ? 0 : countTokens(typeof v === "string" ? v : JSON.stringify(v)); } catch { return 0; } };
+// base64 images (*Png fields) are left out: they are not text, and tokenizing megabytes of them would block the event loop
+const withoutPng = (key: string, v: unknown) => (key.endsWith("Png") ? undefined : v);
+export const textTokens = (v: unknown) => { try { return v === undefined ? 0 : countTokens(typeof v === "string" ? v : JSON.stringify(v, withoutPng)); } catch { return 0; } };
 const dims = (b: Uint8Array) => { try { const d = imageSize(b); return { width: d.width ?? 0, height: d.height ?? 0, type: d.type }; } catch { return null; } };
 
 export type AiCall = { op: string; jobId: string; opts: unknown; files: Uint8Array[] };
-export type AiResult = { ok: boolean; result?: any; error?: string };
+export type AiResult = { ok: boolean; result?: any; error?: string; durationMs?: number };
 
 /** Run one native call inside a gen_ai span (child of the job's task span). Prompt/completion carry metadata only, never content. */
 export async function aiSpan<R extends AiResult>(parent: Span, call: AiCall, run: () => Promise<R>): Promise<R> {
+  if (!provider) return run();
   const op = call.op.replace(/^run:/, "");
   const span = tracer.startSpan(`vision.${op}`, { kind: SpanKind.INTERNAL }, trace.setSpan(context.active(), parent));
   let res: R;
@@ -165,7 +168,7 @@ export async function aiSpan<R extends AiResult>(parent: Span, call: AiCall, run
         files: call.files.map((f, i) => ({ bytes: f.length, ...(images[i] ?? {}) })),
       }),
       "gen_ai.completion": JSON.stringify(res.ok
-        ? { ok: true, keys, durationMs: res.result?.durationMs, pages: res.result?.pageCount, textLength: typeof res.result?.text === "string" ? res.result.text.length : undefined }
+        ? { ok: true, keys, durationMs: res.durationMs, pages: res.result?.pageCount, textLength: typeof res.result?.text === "string" ? res.result.text.length : undefined }
         : { ok: false, error: res.error }),
     });
     if (!res.ok) span.setStatus({ code: SpanStatusCode.ERROR, message: res.error });

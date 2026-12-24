@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { trace } from "@opentelemetry/api";
-import { aiSpan, extractTraceContext, imageTokens, runTask, TRACE_HEADER } from "../src/telemetry";
+import { aiSpan, extractTraceContext, imageTokens, runTask, textTokens, TRACE_HEADER } from "../src/telemetry";
 
 describe("x-trace-parrent", () => {
   test("header name", () => expect(TRACE_HEADER).toBe("x-trace-parrent"));
@@ -28,11 +28,20 @@ describe("AI span tokens", () => {
     expect(imageTokens(0, 0)).toBe(0);
   });
 
+  test("base64 images are not counted as text", () => {
+    expect(textTokens({ type: "person", maskPng: "iVBORw0KGgo".repeat(1000) })).toBe(textTokens({ type: "person" }));
+  });
+
   test("aiSpan passes the native result through untouched (telemetry off)", async () => {
     const res = { ok: true, result: { text: "สวัสดี hello", durationMs: 3 }, durationMs: 3 };
     const out = await runTask("job:ocr", null, (span) =>
       aiSpan(span, { op: "ocr", jobId: "j1", opts: { level: "accurate" }, files: [new Uint8Array([1, 2, 3])] }, async () => res));
     expect(out).toBe(res);
+  });
+
+  test("runTask hands back a failed result instead of throwing", async () => {
+    const res = { ok: false, error: "cannot decode image" };
+    expect(await runTask("job:ocr", null, async () => res)).toBe(res);
   });
 
   test("aiSpan rethrows when the call throws", async () => {

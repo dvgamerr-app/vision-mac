@@ -1,4 +1,4 @@
-import { dlopen, FFIType, ptr, CString } from "bun:ffi";
+import { dlopen, FFIType, ptr, CString, type Pointer } from "bun:ffi";
 import { LIB_PATH } from "./platform";
 
 const lib = dlopen(LIB_PATH, {
@@ -15,16 +15,16 @@ const lib = dlopen(LIB_PATH, {
 }).symbols;
 
 // copy the returned C string into JS, then free it on the Swift side
-const take = (p: number | null) => {
+const take = (ret: Pointer | bigint | null) => {
+  const p = ret as Pointer | null; // FFIType.ptr returns a number
   if (!p) return { ok: false, error: "null result" };
   const out = JSON.parse(new CString(p).toString());
   lib.vision_free(p);
   return out;
 };
 
-declare var self: Worker;
-self.onmessage = ({ data }: MessageEvent<{ id: number; op: string; bytes?: Uint8Array; bytes2?: Uint8Array; opts?: unknown }>) => {
-  const { id, op, bytes, bytes2, opts } = data;
+process.on("disconnect", () => process.exit(0)); // the server is gone
+process.on("message", ({ id, op, bytes, bytes2, opts }: { id: number; op: string; bytes?: Uint8Array; bytes2?: Uint8Array; opts?: unknown }) => {
   let result;
   try {
     if (op === "version") result = take(lib.vision_version());
@@ -42,5 +42,5 @@ self.onmessage = ({ data }: MessageEvent<{ id: number; op: string; bytes?: Uint8
   } catch (e) {
     result = { ok: false, error: String(e) };
   }
-  self.postMessage({ id, result });
-};
+  process.send!({ id, result });
+});
