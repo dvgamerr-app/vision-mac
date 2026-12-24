@@ -18,13 +18,17 @@ const migrations: Record<string, Migration> = {
 
 function migrator(pool: pg.Pool) {
   const db = new Kysely<any>({ dialect: new PostgresDialect({ pool }) });
-  return new Migrator({ db, provider: { getMigrations: async () => migrations } });
+  return new Migrator({
+    db,
+    provider: { getMigrations: async () => migrations },
+  });
 }
 
 /** Apply all pending migrations; throws on failure. Safe to call on every start (Kysely takes a lock). */
 export async function migrate(pool: pg.Pool) {
   const { error, results } = await migrator(pool).migrateToLatest();
-  for (const r of results ?? []) console.log(`migration ${r.migrationName}: ${r.status}`);
+  for (const r of results ?? [])
+    console.log(`migration ${r.migrationName}: ${r.status}`);
   if (error) throw error;
 }
 
@@ -35,11 +39,14 @@ if (import.meta.main) {
   const pool = new pg.Pool({ connectionString: url });
   const m = migrator(pool);
   const cmd = process.argv[2] ?? "up";
-  if (cmd === "status") for (const x of await m.getMigrations()) console.log(`${x.name}\t${x.executedAt?.toISOString() ?? "pending"}`);
+  if (cmd === "status")
+    for (const x of await m.getMigrations())
+      console.log(`${x.name}\t${x.executedAt?.toISOString() ?? "pending"}`);
   else if (cmd === "up") await migrate(pool);
   else if (cmd === "down") {
     const { error, results } = await m.migrateDown();
-    for (const r of results ?? []) console.log(`migration ${r.migrationName}: ${r.status} (down)`);
+    for (const r of results ?? [])
+      console.log(`migration ${r.migrationName}: ${r.status} (down)`);
     if (error) throw error;
   } else throw new Error(`unknown command: ${cmd} (up | down | status)`);
   await pool.end();

@@ -16,8 +16,12 @@ export async function up(db: Kysely<any>) {
       started_at  timestamptz,
       finished_at timestamptz
     )`.execute(db);
-  await sql`create index if not exists vision_jobs_status_idx on vision_jobs (status, created_at)`.execute(db);
-  await sql`create index if not exists vision_jobs_finished_idx on vision_jobs (finished_at) where finished_at is not null`.execute(db);
+  await sql`create index if not exists vision_jobs_status_idx on vision_jobs (status, created_at)`.execute(
+    db,
+  );
+  await sql`create index if not exists vision_jobs_finished_idx on vision_jobs (finished_at) where finished_at is not null`.execute(
+    db,
+  );
 
   // Output files of finished jobs (images, audio, video, ...). Bytes live on disk under $STORAGE_DIR/<job_id>/<name>;
   // expires_at = job finish + FILE_TTL_HOURS. The sweeper deletes the file and sets deleted_at; the row stays.
@@ -34,7 +38,9 @@ export async function up(db: Kysely<any>) {
       deleted_at timestamptz,
       unique (job_id, name)
     )`.execute(db);
-  await sql`create index if not exists vision_files_expiry_idx on vision_files (expires_at) where deleted_at is null`.execute(db);
+  await sql`create index if not exists vision_files_expiry_idx on vision_files (expires_at) where deleted_at is null`.execute(
+    db,
+  );
 }
 
 export async function down(db: Kysely<any>) {

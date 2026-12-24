@@ -22,14 +22,14 @@ Notes:
 
 ### Settings (`.env` on the Mac)
 
-| Variable | Value | Notes |
-|---|---|---|
-| `DATABASE_URL` | Postgres db `vision` | needs a user with CREATEROLE the first time (pgque) |
-| `TRACEWAY_URL` | `http://10.203.1.91:8082` | Traceway on the LAN; telemetry is off unless this and the token are both set |
-| `TRACEWAY_TOKEN` | project ingest token | a token without the `tws_` prefix; a `tws_` token is an org setup token and is rejected |
-| `PORT` | 8090 | set in the LaunchAgent plist, not in `.env` |
-| `API_TOKEN` | any secret string | optional; when set, callers must send `Authorization: Bearer`, so give it to every caller first |
-| optional | `WORKERS`, `NATIVE_TIMEOUT_MS`, `FILE_TTL_HOURS`, `RETENTION_HOURS`, `STUCK_MINUTES`, `AUTO_MIGRATE`, `OTEL_SERVICE_NAME` | defaults in `src/` |
+| Variable         | Value                                                                                                                     | Notes                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`   | Postgres db `vision`                                                                                                      | needs a user with CREATEROLE the first time (pgque)                                             |
+| `TRACEWAY_URL`   | `http://10.203.1.91:8082`                                                                                                 | Traceway on the LAN; telemetry is off unless this and the token are both set                    |
+| `TRACEWAY_TOKEN` | project ingest token                                                                                                      | a token without the `tws_` prefix; a `tws_` token is an org setup token and is rejected         |
+| `PORT`           | 8090                                                                                                                      | set in the LaunchAgent plist, not in `.env`                                                     |
+| `API_TOKEN`      | any secret string                                                                                                         | optional; when set, callers must send `Authorization: Bearer`, so give it to every caller first |
+| optional         | `WORKERS`, `NATIVE_TIMEOUT_MS`, `FILE_TTL_HOURS`, `RETENTION_HOURS`, `STUCK_MINUTES`, `AUTO_MIGRATE`, `OTEL_SERVICE_NAME` | defaults in `src/`                                                                              |
 
 - **Never read or print `.env`** on either machine. To check it, run a script with `bun --env-file ./.env check.js` that prints only `set` or `unset`.
 - To add a value, append it over ssh without echoing it, for example `bun --env-file ./.env print-lines.js | ssh mac-m4 'cat >> ~/Github/vision-mac/.env'`. Then run `updater.sh` (or `launchctl kickstart -k gui/$(id -u)/app.dvgamerr.vision-mac`) so the service picks it up.

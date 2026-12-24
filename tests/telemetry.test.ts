@@ -1,20 +1,38 @@
 import { describe, expect, test } from "bun:test";
 import { trace } from "@opentelemetry/api";
-import { aiSpan, extractTraceContext, imageTokens, runTask, textTokens, TRACE_HEADER } from "../src/telemetry";
+import {
+  aiSpan,
+  extractTraceContext,
+  imageTokens,
+  runTask,
+  textTokens,
+  TRACE_HEADER,
+} from "../src/telemetry";
 
 describe("x-trace-parrent", () => {
   test("header name", () => expect(TRACE_HEADER).toBe("x-trace-parrent"));
 
   test("valid value becomes the remote parent", () => {
-    const ctx = extractTraceContext("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    const ctx = extractTraceContext(
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    );
     expect(trace.getSpanContext(ctx!)).toEqual({
-      traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7", traceFlags: 1, isRemote: true,
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      spanId: "00f067aa0ba902b7",
+      traceFlags: 1,
+      isRemote: true,
     });
   });
 
   test("garbage, short and all-zero values are ignored", () => {
-    for (const v of [undefined, "", "garbage", "00-4bf92f35-00f067aa-01",
-      "00-00000000000000000000000000000000-00f067aa0ba902b7-01", "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"]) {
+    for (const v of [
+      undefined,
+      "",
+      "garbage",
+      "00-4bf92f35-00f067aa-01",
+      "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+    ]) {
       expect(extractTraceContext(v)).toBeNull();
     }
   });
@@ -29,13 +47,29 @@ describe("AI span tokens", () => {
   });
 
   test("base64 images are not counted as text", () => {
-    expect(textTokens({ type: "person", maskPng: "iVBORw0KGgo".repeat(1000) })).toBe(textTokens({ type: "person" }));
+    expect(
+      textTokens({ type: "person", maskPng: "iVBORw0KGgo".repeat(1000) }),
+    ).toBe(textTokens({ type: "person" }));
   });
 
   test("aiSpan passes the native result through untouched (telemetry off)", async () => {
-    const res = { ok: true, result: { text: "สวัสดี hello", durationMs: 3 }, durationMs: 3 };
+    const res = {
+      ok: true,
+      result: { text: "สวัสดี hello", durationMs: 3 },
+      durationMs: 3,
+    };
     const out = await runTask("job:ocr", null, (span) =>
-      aiSpan(span, { op: "ocr", jobId: "j1", opts: { level: "accurate" }, files: [new Uint8Array([1, 2, 3])] }, async () => res));
+      aiSpan(
+        span,
+        {
+          op: "ocr",
+          jobId: "j1",
+          opts: { level: "accurate" },
+          files: [new Uint8Array([1, 2, 3])],
+        },
+        async () => res,
+      ),
+    );
     expect(out).toBe(res);
   });
 
@@ -45,7 +79,16 @@ describe("AI span tokens", () => {
   });
 
   test("aiSpan rethrows when the call throws", async () => {
-    await expect(runTask("job:tts", null, (span) =>
-      aiSpan(span, { op: "tts", jobId: "j2", opts: { text: "hi" }, files: [] }, async () => { throw new Error("boom"); }))).rejects.toThrow("boom");
+    await expect(
+      runTask("job:tts", null, (span) =>
+        aiSpan(
+          span,
+          { op: "tts", jobId: "j2", opts: { text: "hi" }, files: [] },
+          async () => {
+            throw new Error("boom");
+          },
+        ),
+      ),
+    ).rejects.toThrow("boom");
   });
 });

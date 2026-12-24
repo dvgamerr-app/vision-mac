@@ -8,11 +8,17 @@ import { nativeAvailable, nativeError } from "./platform";
 // A call that outlives NATIVE_TIMEOUT_MS, or a process that exits, answers ok:false and the process is retired;
 // the next call on that slot starts a fresh one (lazily, so a dylib that fails to load cannot spin a respawn loop).
 const SIZE = Math.max(1, Math.floor(Number(process.env.WORKERS)) || 2);
-const TIMEOUT_MS = Math.max(1000, Number(process.env.NATIVE_TIMEOUT_MS) || 300_000);
+const TIMEOUT_MS = Math.max(
+  1000,
+  Number(process.env.NATIVE_TIMEOUT_MS) || 300_000,
+);
 const WORKER = fileURLToPath(new URL("./worker.ts", import.meta.url));
 type Child = Bun.Subprocess<"ignore", "inherit", "inherit">;
 const workers: (Child | undefined)[] = [];
-const pending = new Map<number, { resolve: (r: any) => void; slot: number; timer: Timer }>();
+const pending = new Map<
+  number,
+  { resolve: (r: any) => void; slot: number; timer: Timer }
+>();
 let seq = 0;
 
 function settle(id: number, result: unknown) {
@@ -28,7 +34,12 @@ function spawn(slot: number) {
     stdio: ["ignore", "inherit", "inherit"],
     serialization: "advanced", // structured clone, so image bytes go across as they are
     ipc: ({ id, result }) => settle(id, result),
-    onExit: (p, code, signal) => retire(slot, p as Child, `native process exited (${p.signalCode ?? signal ?? code})`),
+    onExit: (p, code, signal) =>
+      retire(
+        slot,
+        p as Child,
+        `native process exited (${p.signalCode ?? signal ?? code})`,
+      ),
   });
   return (workers[slot] = w);
 }
@@ -38,13 +49,20 @@ function retire(slot: number, w: Child, error: string) {
   if (workers[slot] !== w) return;
   workers[slot] = undefined;
   w.kill("SIGKILL");
-  for (const [id, p] of pending) if (p.slot === slot) settle(id, { ok: false, error });
+  for (const [id, p] of pending)
+    if (p.slot === slot) settle(id, { ok: false, error });
 }
 
 if (nativeAvailable) for (let i = 0; i < SIZE; i++) spawn(i);
 
-export function call(op: string, bytes?: Uint8Array, opts?: unknown, bytes2?: Uint8Array): Promise<any> {
-  if (!nativeAvailable) return Promise.resolve({ ok: false, error: nativeError });
+export function call(
+  op: string,
+  bytes?: Uint8Array,
+  opts?: unknown,
+  bytes2?: Uint8Array,
+): Promise<any> {
+  if (!nativeAvailable)
+    return Promise.resolve({ ok: false, error: nativeError });
   const id = seq++;
   const busy = new Set([...pending.values()].map((p) => p.slot));
   let slot = 0;
@@ -52,7 +70,11 @@ export function call(op: string, bytes?: Uint8Array, opts?: unknown, bytes2?: Ui
   if (slot === SIZE) slot = id % SIZE; // all busy: queue on one of them
   const w = workers[slot] ?? spawn(slot);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => retire(slot, w, `native call timed out after ${TIMEOUT_MS} ms (${op})`), TIMEOUT_MS);
+    const timer = setTimeout(
+      () =>
+        retire(slot, w, `native call timed out after ${TIMEOUT_MS} ms (${op})`),
+      TIMEOUT_MS,
+    );
     pending.set(id, { resolve, slot, timer });
     w.send({ id, op, bytes, bytes2, opts });
   });

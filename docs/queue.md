@@ -20,25 +20,25 @@ client ─POST /ocr/text─► Elysia ─┬─ insert vision_jobs (status=queue
 
 ## ฐานข้อมูล
 
-| รายการ | ค่า |
-|---|---|
-| Container | `postgres` (published `5432` บน host) |
-| Database | `vision` (เดิมชื่อ `queue` เปลี่ยนชื่อแล้ว; pgque อยู่ใน schema `pgque`, ตารางงานอยู่ใน `public`) |
-| Queue / consumer | `vision` / `vision-worker` |
-| ตาราง | `public.vision_jobs` (งาน/ผล JSON) และ `public.vision_files` (ไฟล์ผลลัพธ์) — `src/migrations/003_jobs.ts` |
-| Connection | `DATABASE_URL` ใน `vision-mac/.env` (gitignore, แม่แบบ `.env.example`) |
+| รายการ           | ค่า                                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| Container        | `postgres` (published `5432` บน host)                                                                     |
+| Database         | `vision` (เดิมชื่อ `queue` เปลี่ยนชื่อแล้ว; pgque อยู่ใน schema `pgque`, ตารางงานอยู่ใน `public`)         |
+| Queue / consumer | `vision` / `vision-worker`                                                                                |
+| ตาราง            | `public.vision_jobs` (งาน/ผล JSON) และ `public.vision_files` (ไฟล์ผลลัพธ์) — `src/migrations/003_jobs.ts` |
+| Connection       | `DATABASE_URL` ใน `vision-mac/.env` (gitignore, แม่แบบ `.env.example`)                                    |
 
 ### Migration (Kysely)
 
 schema ทั้งหมดจัดการด้วย Kysely migration ใน `src/migrations/` (ลงทะเบียนใน `src/migrate.ts`):
 
-| Migration | ทำอะไร |
-|---|---|
-| `001_pgque` | ติดตั้ง pgque จาก `db/pgque.sql` (ข้ามถ้ามี `pgque.queue` อยู่แล้ว) |
-| `002_queue` | `create_queue('vision')` + `subscribe('vision','vision-worker')` |
-| `003_jobs` | ตาราง `vision_jobs`, `vision_files` + index |
+| Migration          | ทำอะไร                                                                                                                        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `001_pgque`        | ติดตั้ง pgque จาก `db/pgque.sql` (ข้ามถ้ามี `pgque.queue` อยู่แล้ว)                                                           |
+| `002_queue`        | `create_queue('vision')` + `subscribe('vision','vision-worker')`                                                              |
+| `003_jobs`         | ตาราง `vision_jobs`, `vision_files` + index                                                                                   |
 | `004_pgque_revoke` | ถอนสิทธิ์ SELECT ที่ pgque ให้ `PUBLIC` ไว้บนตาราง/sequence ใน schema `pgque` (payload คือ job id ซึ่งเป็นกุญแจดาวน์โหลดไฟล์) |
-| `005_job_trace` | คอลัมน์ `vision_jobs.trace` เก็บ traceparent ของ request ที่สร้าง job |
+| `005_job_trace`    | คอลัมน์ `vision_jobs.trace` เก็บ traceparent ของ request ที่สร้าง job                                                         |
 
 - `001_pgque` ต้องใช้ user ที่มี `CREATEROLE` (pgque สร้าง role `pgque_reader`/`pgque_writer`/`pgque_admin`) superuser ของ `compose.yaml` มีอยู่แล้ว ถ้าไม่มีสิทธิ์ migration จะหยุดพร้อมบอกเหตุผลก่อนเริ่มติดตั้ง
 
@@ -59,17 +59,17 @@ bun run db:down    # หยุด (เพิ่ม -v เพื่อลบข�
 
 ## API
 
-| Route | หมายเหตุ |
-|---|---|
-| `POST /ocr/*`, `/detect/*`, `/image/*` | validate แล้ว `202 {id, status:"queued", url}` |
-| `GET /jobs/:id?wait=<ms>` | long-poll ได้สูงสุด 30000 ms; `status` = `queued` → `running` → `done` \| `failed`; ผลอยู่ใน `result`, ความผิดพลาดใน `error` |
-| `GET /jobs?status=&limit=` | ดู job ล่าสุด ไม่มี `result` (`limit` ดีฟอลต์ 50 สูงสุด 200) |
-| `POST /tts` | JSON `{text, voice?, rate?, format?}` → job; เสียงออกมาเป็นไฟล์ `speech.wav` / `speech.m4a` ของ job (ดูหัวข้อ TTS) |
-| `GET /voices` | เสียงที่ติดตั้งในเครื่อง พร้อม identifier/quality/gender (sync) |
-| `GET /jobs/:id/files` | รายการไฟล์ผลลัพธ์ของ job (`name`, `mime`, `size`, `url`, `expiresAt`, `expired`) |
-| `GET /jobs/:id/files/:name` | ดาวน์โหลด (inline; `?download=1` ให้เป็น attachment; รองรับ Range) — `404` ไม่มีไฟล์, `410` หมดอายุแล้ว |
-| `GET /`, `/capabilities`, `/health` | ยังตอบ sync (เบา ไม่ผ่าน queue) |
-| `GET /docs`, `/docs/json` | API reference ด้วย Scalar + OpenAPI spec (ปิดทุกอย่างยกเว้นหน้า docs; ไฟล์ Scalar เสิร์ฟจาก local เพราะ CSP ของ Caddy) |
+| Route                                  | หมายเหตุ                                                                                                                     |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `POST /ocr/*`, `/detect/*`, `/image/*` | validate แล้ว `202 {id, status:"queued", url}`                                                                               |
+| `GET /jobs/:id?wait=<ms>`              | long-poll ได้สูงสุด 30000 ms; `status` = `queued` → `running` → `done` \| `failed`; ผลอยู่ใน `result`, ความผิดพลาดใน `error` |
+| `GET /jobs?status=&limit=`             | ดู job ล่าสุด ไม่มี `result` (`limit` ดีฟอลต์ 50 สูงสุด 200)                                                                 |
+| `POST /tts`                            | JSON `{text, voice?, rate?, format?}` → job; เสียงออกมาเป็นไฟล์ `speech.wav` / `speech.m4a` ของ job (ดูหัวข้อ TTS)           |
+| `GET /voices`                          | เสียงที่ติดตั้งในเครื่อง พร้อม identifier/quality/gender (sync)                                                              |
+| `GET /jobs/:id/files`                  | รายการไฟล์ผลลัพธ์ของ job (`name`, `mime`, `size`, `url`, `expiresAt`, `expired`)                                             |
+| `GET /jobs/:id/files/:name`            | ดาวน์โหลด (inline; `?download=1` ให้เป็น attachment; รองรับ Range) — `404` ไม่มีไฟล์, `410` หมดอายุแล้ว                      |
+| `GET /`, `/capabilities`, `/health`    | ยังตอบ sync (เบา ไม่ผ่าน queue)                                                                                              |
+| `GET /docs`, `/docs/json`              | API reference ด้วย Scalar + OpenAPI spec (ปิดทุกอย่างยกเว้นหน้า docs; ไฟล์ Scalar เสิร์ฟจาก local เพราะ CSP ของ Caddy)       |
 
 ถ้าตั้ง `API_TOKEN` ทุก route ยกเว้น `/health` และ `/docs` ต้องส่ง `Authorization: Bearer <API_TOKEN>` ไม่งั้นตอบ `401`
 
