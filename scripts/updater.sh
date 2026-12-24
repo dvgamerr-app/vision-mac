@@ -25,7 +25,7 @@ main() {
   after=$(git rev-parse HEAD)
   if [ "$before" = "$after" ]; then echo "already at $(git log --oneline -1)"; else git log --oneline "$before..$after"; fi
 
-  bun install
+  bun install --frozen-lockfile # exactly the versions that were tested
   git checkout -- bun.lock 2>/dev/null || true
 
   # compare with what was last built, not with the previous HEAD: a run that failed after the pull must still rebuild next time
