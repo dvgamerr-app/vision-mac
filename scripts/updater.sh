@@ -8,7 +8,7 @@ set -euo pipefail
 # everything sits in main() so bash has parsed the whole script before `git pull` can rewrite this file
 main() {
   cd "$(dirname "$0")/.."
-  export PATH="$HOME/.bun/bin:/opt/homebrew/bin:$PATH"
+  export PATH="/opt/homebrew/bin:$HOME/.bun/bin:$PATH" # the bun that the LaunchAgent runs comes first
   local label="app.dvgamerr.vision-mac" port="${PORT:-8090}"
 
   # the Mac's bun rewrites bun.lock on install; drop that so the pull never conflicts on it
