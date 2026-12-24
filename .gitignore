@@ -3,3 +3,4 @@ native/libvision.dylib
 .env
 storage
 native/vision-tts
+native/.built

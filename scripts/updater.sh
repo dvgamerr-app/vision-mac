@@ -28,9 +28,13 @@ main() {
   bun install
   git checkout -- bun.lock 2>/dev/null || true
 
+  # compare with what was last built, not with the previous HEAD: a run that failed after the pull must still rebuild next time
+  local sources stamp=native/.built
+  sources=$(git rev-parse HEAD:native HEAD:scripts/build-native.ts)
   if [ "${FORCE_NATIVE:-}" = 1 ] || [ ! -f native/libvision.dylib ] || [ ! -f native/vision-tts ] ||
-     ! git diff --quiet "$before" "$after" -- native scripts/build-native.ts; then
+     [ "$(cat "$stamp" 2>/dev/null)" != "$sources" ]; then
     bun run build:native
+    echo "$sources" >"$stamp"
   fi
 
   launchctl kickstart -k "gui/$(id -u)/$label"

@@ -6,6 +6,7 @@ import AVFoundation
 
 // All exports are C ABI. Every call returns a malloc'd JSON string (free with vision_free).
 // Errors never cross the FFI boundary: they come back as {"ok":false,"error":...}.
+// Every export runs in its own autoreleasepool: the Bun processes that call them (src/worker.ts) never drain one.
 
 private func json(_ obj: [String: Any]) -> UnsafeMutablePointer<CChar>? {
     let data = (try? JSONSerialization.data(withJSONObject: obj, options: [])) ?? Data("{\"ok\":false,\"error\":\"encode\"}".utf8)
@@ -22,7 +23,7 @@ private func box(_ r: CGRect) -> [String: Double] {
 public func vision_free(_ p: UnsafeMutablePointer<CChar>?) { free(p) }
 
 @_cdecl("vision_capabilities")
-public func vision_capabilities() -> UnsafeMutablePointer<CChar>? {
+public func vision_capabilities() -> UnsafeMutablePointer<CChar>? { autoreleasepool {
     let req = VNRecognizeTextRequest()
     req.recognitionLevel = .accurate
     let langs = (try? req.supportedRecognitionLanguages()) ?? []
@@ -31,17 +32,29 @@ public func vision_capabilities() -> UnsafeMutablePointer<CChar>? {
         "os": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
         "ocr": ["levels": ["fast", "accurate"], "languages": langs],
     ]])
-}
+} }
 
 private func parseOpts(_ optsJSON: UnsafePointer<CChar>?) -> [String: Any] {
     guard let optsJSON, let o = try? JSONSerialization.jsonObject(with: Data(String(cString: optsJSON).utf8)) as? [String: Any] else { return [:] }
     return o
 }
 
+/// Largest bitmap to decode or render: 480 MB as RGBA. A small compressed file can hold a picture of any size.
+private let maxPixels = 120_000_000
+private let badImage = "cannot decode image (unreadable or over \(maxPixels / 1_000_000) megapixels)"
+
 private func decode(_ bytes: UnsafePointer<UInt8>?, _ len: Int) -> CGImage? {
     guard let bytes, len > 0,
           let src = CGImageSourceCreateWithData(Data(bytes: bytes, count: len) as CFData, nil) else { return nil }
-    return CGImageSourceCreateImageAtIndex(src, 0, nil)
+    guard let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+          let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, w * h <= maxPixels
+    else { return nil }
+    guard let orientation = props[kCGImagePropertyOrientation] as? Int, orientation != 1 else { return CGImageSourceCreateImageAtIndex(src, 0, nil) }
+    // phone photos are stored sideways with an EXIF orientation: turn them upright at full size, so boxes and masks match what viewers show
+    return CGImageSourceCreateThumbnailAtIndex(src, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(w, h),
+    ] as CFDictionary)
 }
 
 private func ocrLines(_ image: CGImage, _ opts: [String: Any]) throws -> [[String: Any]] {
@@ -66,8 +79,8 @@ private func timed(_ start: Date, _ result: [String: Any]) -> UnsafeMutablePoint
 
 /// opts: {"level":"fast|accurate","languages":["th-TH","en-US"],"correction":true}
 @_cdecl("vision_ocr")
-public func vision_ocr(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
-    guard let image = decode(bytes, len) else { return fail("cannot decode image") }
+public func vision_ocr(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? { autoreleasepool {
+    guard let image = decode(bytes, len) else { return fail(badImage) }
     let start = Date()
     do {
         let lines = try ocrLines(image, parseOpts(optsJSON))
@@ -76,41 +89,45 @@ public func vision_ocr(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: U
             "lines": lines, "width": image.width, "height": image.height,
         ])
     } catch { return fail("vision: \(error.localizedDescription)") }
-}
+} }
 
 /// opts: {"scale":2,"pages":[1,2]} plus the text options above. Pages are 1-based.
 @_cdecl("vision_pdf")
-public func vision_pdf(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+public func vision_pdf(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? { autoreleasepool {
     guard let bytes, len > 0, let doc = PDFDocument(data: Data(bytes: bytes, count: len)) else { return fail("cannot read pdf") }
     let opts = parseOpts(optsJSON)
     let scale = CGFloat((opts["scale"] as? Double) ?? 2)
-    // each page is one RGBA bitmap of (size * scale)^2: cap it so a big scale cannot ask for gigabytes per page
     guard scale > 0, scale <= 8 else { return fail("scale must be > 0 and <= 8") }
     let wanted = Set((opts["pages"] as? [Int]) ?? Array(1...max(doc.pageCount, 1)))
     let start = Date()
     var pages: [[String: Any]] = []
-    for i in 0..<doc.pageCount where wanted.contains(i + 1) {
-        guard let page = doc.page(at: i) else { continue }
+    for i in 0..<doc.pageCount where wanted.contains(i + 1) { autoreleasepool {
+        guard let page = doc.page(at: i) else { return }
         let r = page.bounds(for: .mediaBox)
-        let w = Int(r.width * scale), h = Int(r.height * scale)
+        // a page can be any size: cap its bitmap. Also keeps Int() from trapping on a broken box
+        let pw = r.width * scale, ph = r.height * scale
+        guard pw >= 1, ph >= 1, pw * ph <= CGFloat(maxPixels) else {
+            pages.append(["page": i + 1, "error": "page is \(r.width)x\(r.height) pt: cannot render it at scale \(scale)"]); return
+        }
+        let w = Int(pw), h = Int(ph)
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { pages.append(["page": i + 1, "error": "cannot allocate a \(w)x\(h) bitmap"]); continue }
+        else { pages.append(["page": i + 1, "error": "cannot allocate a \(w)x\(h) bitmap"]); return }
         ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.scaleBy(x: scale, y: scale)
         page.draw(with: .mediaBox, to: ctx)
-        guard let img = ctx.makeImage() else { continue }
+        guard let img = ctx.makeImage() else { return }
         do {
             let lines = try ocrLines(img, opts)
             pages.append(["page": i + 1, "text": lines.map { $0["text"] as! String }.joined(separator: "\n"), "lines": lines])
         } catch { pages.append(["page": i + 1, "error": error.localizedDescription]) }
-    }
+    } }
     return timed(start, ["pageCount": doc.pageCount, "pages": pages])
-}
+} }
 
 @_cdecl("vision_barcode")
-public func vision_barcode(_ bytes: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutablePointer<CChar>? {
-    guard let image = decode(bytes, len) else { return fail("cannot decode image") }
+public func vision_barcode(_ bytes: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutablePointer<CChar>? { autoreleasepool {
+    guard let image = decode(bytes, len) else { return fail(badImage) }
     let start = Date()
     let req = VNDetectBarcodesRequest()
     do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([req]) }
@@ -119,7 +136,7 @@ public func vision_barcode(_ bytes: UnsafePointer<UInt8>?, _ len: Int) -> Unsafe
         ["payload": $0.payloadStringValue ?? NSNull(), "symbology": $0.symbology.rawValue, "confidence": $0.confidence, "box": box($0.boundingBox)]
     }
     return timed(start, ["barcodes": codes])
-}
+} }
 
 @available(macOS 26.0, *)
 private func recognizeDocument(_ image: CGImage, _ opts: [String: Any]) async throws -> [String: Any] {
@@ -151,8 +168,8 @@ private func recognizeDocument(_ image: CGImage, _ opts: [String: Any]) async th
 
 /// Structured document parsing (tables, lists, paragraphs). macOS 26+.
 @_cdecl("vision_document")
-public func vision_document(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
-    guard let image = decode(bytes, len) else { return fail("cannot decode image") }
+public func vision_document(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? { autoreleasepool {
+    guard let image = decode(bytes, len) else { return fail(badImage) }
     guard #available(macOS 26.0, *) else { return fail("RecognizeDocumentsRequest needs macOS 26+") }
     let opts = parseOpts(optsJSON)
     let start = Date()
@@ -168,10 +185,10 @@ public func vision_document(_ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJS
     case .success(let r): return timed(start, r)
     case .failure(let e): return fail("vision: \(e.localizedDescription)")
     }
-}
+} }
 
 @_cdecl("vision_version")
-public func vision_version() -> UnsafeMutablePointer<CChar>? {
+public func vision_version() -> UnsafeMutablePointer<CChar>? { autoreleasepool {
     let v = ProcessInfo.processInfo.operatingSystemVersion
     let fw = Bundle(for: VNRequest.self)
     var build = [CChar](repeating: 0, count: 64); var size = build.count
@@ -187,7 +204,7 @@ public func vision_version() -> UnsafeMutablePointer<CChar>? {
             "documentRequest": { if #available(macOS 26.0, *) { return true } else { return false } }(),
         ],
     ]])
-}
+} }
 
 // ---- phase 2: generic dispatcher --------------------------------------------------------------
 
@@ -324,16 +341,16 @@ private func run(_ op: String, _ image: CGImage, _ opts: [String: Any]) throws -
 
 /// One entry point for all single-image operations.
 @_cdecl("vision_run")
-public func vision_run(_ op: UnsafePointer<CChar>?, _ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
-    guard let op, let image = decode(bytes, len) else { return fail("cannot decode image") }
+public func vision_run(_ op: UnsafePointer<CChar>?, _ bytes: UnsafePointer<UInt8>?, _ len: Int, _ optsJSON: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? { autoreleasepool {
+    guard let op, let image = decode(bytes, len) else { return fail(badImage) }
     let start = Date()
     do { return timed(start, try run(String(cString: op), image, parseOpts(optsJSON))) }
     catch { return fail("vision: \(error.localizedDescription)") }
-}
+} }
 
 @_cdecl("vision_similarity")
-public func vision_similarity(_ a: UnsafePointer<UInt8>?, _ alen: Int, _ b: UnsafePointer<UInt8>?, _ blen: Int) -> UnsafeMutablePointer<CChar>? {
-    guard let ia = decode(a, alen), let ib = decode(b, blen) else { return fail("cannot decode image") }
+public func vision_similarity(_ a: UnsafePointer<UInt8>?, _ alen: Int, _ b: UnsafePointer<UInt8>?, _ blen: Int) -> UnsafeMutablePointer<CChar>? { autoreleasepool {
+    guard let ia = decode(a, alen), let ib = decode(b, blen) else { return fail(badImage) }
     let start = Date()
     do {
         let ra = VNGenerateImageFeaturePrintRequest(), rb = VNGenerateImageFeaturePrintRequest()
@@ -344,7 +361,7 @@ public func vision_similarity(_ a: UnsafePointer<UInt8>?, _ alen: Int, _ b: Unsa
         try fa.computeDistance(&d, to: fb)
         return timed(start, ["distance": d]) // 0 = identical; larger = less similar
     } catch { return fail("vision: \(error.localizedDescription)") }
-}
+} }
 
 
 // ---- TTS voice list (synthesis itself lives in tts.swift: AVSpeechSynthesizer delivers its callbacks on the main thread) ----
@@ -359,6 +376,6 @@ private func voiceJSON(_ v: AVSpeechSynthesisVoice) -> [String: Any] {
 }
 
 @_cdecl("vision_voices")
-public func vision_voices() -> UnsafeMutablePointer<CChar>? {
+public func vision_voices() -> UnsafeMutablePointer<CChar>? { autoreleasepool {
     json(["ok": true, "result": ["voices": AVSpeechSynthesisVoice.speechVoices().map(voiceJSON)]])
-}
+} }

@@ -66,6 +66,17 @@ var finished = false
 var markers: [[String: Any]] = []
 let start = Date()
 
+// macOS 27 no longer sends the empty buffer that used to end an utterance; there didFinish is the only end signal.
+// The short delay lets buffers that are still queued on the main thread be written first.
+final class EndObserver: NSObject, AVSpeechSynthesizerDelegate {
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { finished = true }
+    }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) { failure = "synthesis was cancelled"; finished = true }
+}
+let endObserver = EndObserver() // the synthesizer holds its delegate weakly
+synth.delegate = endObserver
+
 synth.write(utt, toBufferCallback: { buf in
     guard let pcm = buf as? AVAudioPCMBuffer else { return }
     if pcm.frameLength == 0 { finished = true; return } // empty buffer = end of utterance
